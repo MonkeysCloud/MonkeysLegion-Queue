@@ -30,16 +30,34 @@ Use the same PDO connection and transaction for both writes. `record()` rejects 
 
 ## 2. Relay committed messages
 
-Run a poller or a scheduled task using a dedicated, autocommit outbox connection. For a Queue transport, a relay can dispatch a known async job to a persistent driver:
+Run a poller or scheduled task using a dedicated, autocommit outbox connection. In MonkeysLegion, you can put these explicit bindings in your app's `config/app.php` and inject `QueueOutboxRelay` into your command or scheduled task. Nothing is registered or run automatically.
 
 ```php
-$relay = new PdoOutbox($relayPdo, leaseSeconds: 60);
-$didPublish = $relay->relayOne(static function (OutboxMessage $message) use ($dispatcher): void {
-    $dispatcher->dispatch(new ApplyOutboxMessage($message->id, $message->topic, $message->payload));
-});
+use App\Job\ApplyOutboxMessage;
+use App\Queue\ConfirmedJobDispatcher;
+use MonkeysLegion\Queue\Contracts\DurableJobDispatcherInterface;
+use MonkeysLegion\Queue\Outbox\OutboxMessage;
+use MonkeysLegion\Queue\Outbox\PdoOutbox;
+use MonkeysLegion\Queue\Outbox\QueueOutboxRelay;
+use Psr\Container\ContainerInterface;
+
+return [
+    // App-provided adapter and dedicated relay PDO service.
+    DurableJobDispatcherInterface::class => fn (ContainerInterface $c) => $c->get(ConfirmedJobDispatcher::class),
+    QueueOutboxRelay::class => fn (ContainerInterface $c) => new QueueOutboxRelay(
+        new PdoOutbox($c->get('outbox.relay_pdo'), leaseSeconds: 60),
+        $c->get(DurableJobDispatcherInterface::class),
+        static fn (OutboxMessage $message) => new ApplyOutboxMessage($message->id, $message->topic, $message->payload),
+        queue: 'outbox',
+    ),
+];
 ```
 
-`ApplyOutboxMessage` is application code: use a trusted, fixed job class with those scalar constructor arguments, **not** a class name loaded from outbox data. Do not use `ShouldSync` or a Null driver here. The callback must return normally **only after the transport has accepted the message durably**; throw on failure or an uncertain outcome. Your transport configuration and adapter must provide that guarantee; a successful push to a non-durable Redis instance is not sufficient. Never return an error code or swallow an exception. If the adapter uses transactions, it must finish them before returning. Do not use the relay's PDO inside the callback. Keep outbox storage access-controlled; the outbox does not sign or encrypt its data.
+Your task calls `$relay->relayOne()`; configure a worker to listen to the same queue (`outbox` in this example). `ApplyOutboxMessage` is an application job implementing `DispatchableJobInterface`. Use scalar constructor arguments with matching properties, e.g. `public string $messageId`, `public string $topic`, and `public string $body`. Use `body`, not `payload`, for the last property: the Queue serializer treats `payload` as a wrapper key. Keep `messageId` separate from the transport's job ID. Map to a trusted job class in application code, never to a class name supplied by outbox data. The relay rejects `ShouldSync` jobs before dispatch.
+
+**Implement the durability contract for your transport.** The application-provided `ConfirmedJobDispatcher` must implement `DurableJobDispatcherInterface::dispatchDurably()`. Return only after the job is durably enqueued, including any required commit or broker persistence confirmation. Throw on rejection, failure, or unknown outcome. A normal return from the standard `QueueDispatcherInterface::dispatch()` is not sufficient by itself: a Null driver discards work, a database insert may still be in an uncommitted transaction, and a Redis push can succeed without durable persistence. No built-in driver or dispatcher is automatically opted into this contract. If your adapter uses the standard dispatcher internally, it must independently ensure confirmed durability for that dispatch. Do not use the relay's PDO for enqueueing, defer the commit until later, or swallow errors.
+
+For non-Queue transports, `PdoOutbox::relayOne($publish)` is still available; its callback has the same durable-return/throw requirement. Keep outbox storage access-controlled; the outbox does not sign or encrypt its data.
 
 The relay atomically claims one row with an expiring lease, publishes outside the database transaction, and acknowledges only its own lease. `false` means no work was acquired (including a lost claim race), not necessarily an empty outbox. Log and monitor relay failures, then keep polling with backoff. A failure or crash leaves the row retryable after the lease expires; there is no automatic dead-letter policy or strict delivery order. Choose a lease longer than your publisher timeout and keep relay clocks synchronized. A crash after publishing but before acknowledging, a lost transport response, or lease expiry during publication can cause duplicates. **This is at-least-once publication with retries and a durable transport, not exactly-once delivery.**
 
