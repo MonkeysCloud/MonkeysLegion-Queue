@@ -28,6 +28,8 @@ A production-grade, driver-agnostic queue system for PHP 8.4+ with automatic ret
 
 🔄 **Automatic Retries** — Exponential backoff, configurable max attempts, failed job tracking
 
+📨 **[Transactional Outbox](outbox.md)** — Opt-in, at-least-once publication after a database commit, with a helper for idempotent database effects
+
 ⏰ **Delayed Jobs & Dispatching** — Schedule future execution, priority queue support, clean dispatcher API
 
 🔗 **Job Batching & Chaining** — Sequential chains, parallel batches with completion/failure/finally callbacks
