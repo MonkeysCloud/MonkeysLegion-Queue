@@ -7,30 +7,23 @@ namespace MonkeysLegion\Queue\Tests\Integration\Driver;
 use Exception;
 use MonkeysLegion\Queue\Driver\DatabaseQueue;
 use MonkeysLegion\Queue\Contracts\JobInterface;
-use MonkeysLegion\Database\Contracts\ConnectionInterface;
-use MonkeysLegion\Database\SQLite\Connection;
-use PDO;
+use MonkeysLegion\Database\Connection\ConnectionManager;
+use MonkeysLegion\Queue\Tests\Fixtures\SqliteDatabase;
 use PHPUnit\Framework\TestCase;
 use Throwable;
 
 class DatabaseQueueTest extends TestCase
 {
-    private ConnectionInterface $connection;
+    private ConnectionManager $connectionManager;
     private DatabaseQueue $queue;
     private string $jobsTable = 'jobs';
     private string $failedTable = 'failed_jobs';
 
     protected function setUp(): void
     {
-        $this->connection  = new Connection([
-            'memory' => true,
-            'options' => [
-                PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-                PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-            ]
-        ]);
+        $this->connectionManager = SqliteDatabase::inMemory();
 
-        $this->connection->pdo()->exec("
+        $this->connectionManager->connection()->pdo()->exec("
             CREATE TABLE IF NOT EXISTS jobs (
                 id VARCHAR(64) PRIMARY KEY,
                 queue VARCHAR(64) NOT NULL DEFAULT 'default',
@@ -43,7 +36,7 @@ class DatabaseQueueTest extends TestCase
                 failed_at REAL NULL
             );
         ");
-        $this->connection->pdo()->exec("
+        $this->connectionManager->connection()->pdo()->exec("
             CREATE TABLE IF NOT EXISTS failed_jobs (
                 id VARCHAR(64) PRIMARY KEY,
                 job VARCHAR(255) NOT NULL,
@@ -56,7 +49,7 @@ class DatabaseQueueTest extends TestCase
             );
         ");
 
-        $this->queue = new DatabaseQueue($this->connection, [
+        $this->queue = new DatabaseQueue($this->connectionManager, [
             'table' => $this->jobsTable,
             'failed_table' => $this->failedTable,
         ]);
@@ -64,7 +57,9 @@ class DatabaseQueueTest extends TestCase
 
     protected function tearDown(): void
     {
-        $this->connection->disconnect();
+        if (isset($this->connectionManager)) {
+            $this->connectionManager->disconnectAll();
+        }
     }
 
     public function testPushAddsJobToQueue(): void
@@ -140,7 +135,7 @@ class DatabaseQueueTest extends TestCase
         $this->assertNull($job2);
 
         // Simulate time passing by updating available_at
-        $this->connection->pdo()->exec("UPDATE jobs SET available_at = " . (microtime(true) - 1));
+        $this->connectionManager->connection()->pdo()->exec("UPDATE jobs SET available_at = " . (microtime(true) - 1));
 
         $job3 = $this->queue->pop('default');
         $this->assertInstanceOf(JobInterface::class, $job3);
@@ -176,7 +171,7 @@ class DatabaseQueueTest extends TestCase
         $this->assertNull($job);
 
         // Simulate time passing
-        $this->connection->pdo()->exec("UPDATE jobs SET available_at = " . (microtime(true) - 1));
+        $this->connectionManager->connection()->pdo()->exec("UPDATE jobs SET available_at = " . (microtime(true) - 1));
         $job2 = $this->queue->pop('default');
         $this->assertInstanceOf(JobInterface::class, $job2);
     }
@@ -193,7 +188,7 @@ class DatabaseQueueTest extends TestCase
         $this->assertEquals(0, $this->queue->getStats('default')['ready']);
 
         // Simulate time passing
-        $this->connection->pdo()->exec("UPDATE jobs SET available_at = " . (microtime(true) - 1));
+        $this->connectionManager->connection()->pdo()->exec("UPDATE jobs SET available_at = " . (microtime(true) - 1));
         $moved = $this->queue->processDelayedJobs('default');
         $this->assertEquals(1, $moved);
 
@@ -437,11 +432,9 @@ class DatabaseQueueTest extends TestCase
         $this->assertNull($failed[0]['exception']);
     }
 
-    public function testGetStatsHandleException(): void
+    public function testGetStatsReturnsZeroCountsWhenJobsTableIsMissing(): void
     {
-        $this->expectOutputRegex('/\[qb\.count\] PDOException/');
-
-        $brokenQueue = new DatabaseQueue($this->connection, [
+        $brokenQueue = new DatabaseQueue($this->connectionManager, [
             'table' => 'unknown_table'
         ]);
         $stats = $brokenQueue->getStats('default');
@@ -456,7 +449,7 @@ class DatabaseQueueTest extends TestCase
         $this->queue->push(['job' => 'Job', 'payload' => []], 'default');
 
         // manually set reserved_at to simulate another worker
-        $this->connection->pdo()->exec("UPDATE jobs SET reserved_at = " . microtime(true));
+        $this->connectionManager->connection()->pdo()->exec("UPDATE jobs SET reserved_at = " . microtime(true));
 
         $this->assertNull($this->queue->pop('default'));
     }

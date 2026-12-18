@@ -21,15 +21,17 @@ class RedisQueueTest extends TestCase
             $this->markTestSkipped('Redis extension not loaded');
         }
 
-        $this->redis = new Redis();
+        $redis = new Redis();
 
         try {
-            $this->redis->connect('127.0.0.1', 6379);
-            $this->redis->select(15); // Use database 15 for testing
+            if (!$redis->connect('127.0.0.1', 6379) || !$redis->select(15)) {
+                $this->markTestSkipped('Redis test database not available');
+            }
         } catch (\RedisException $e) {
             $this->markTestSkipped('Redis server not available: ' . $e->getMessage());
         }
 
+        $this->redis = $redis;
         // Clean up before creating queue
         $this->cleanupRedis();
 
@@ -42,11 +44,12 @@ class RedisQueueTest extends TestCase
 
     protected function tearDown(): void
     {
-        // Clean up after each test
-        $this->cleanupRedis();
-
         if (isset($this->redis)) {
-            $this->redis->close();
+            try {
+                $this->cleanupRedis();
+            } finally {
+                $this->redis->close();
+            }
         }
     }
 

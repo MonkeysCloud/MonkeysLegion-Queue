@@ -9,6 +9,7 @@ use MonkeysLegion\Queue\Contracts\QueueInterface;
 use MonkeysLegion\Queue\Worker\Worker;
 
 use PHPUnit\Framework\Attributes\AllowMockObjectsWithoutExpectations;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 
@@ -553,7 +554,19 @@ class WorkerTest extends TestCase
         $this->assertGreaterThan(1.9, $duration);
     }
 
-    public function testRetryCalculatesCorrectDelayForDifferentAttempts(): void
+    public static function retryDelayProvider(): iterable
+    {
+        yield 'first retry' => [0, 1];
+        yield 'second retry' => [1, 2];
+        yield 'third retry' => [2, 4];
+        yield 'fourth retry' => [3, 8];
+        yield 'fifth retry' => [4, 16];
+        yield 'sixth retry' => [5, 32];
+        yield 'capped retry' => [6, 60];
+    }
+
+    #[DataProvider('retryDelayProvider')]
+    public function testRetryCalculatesCorrectDelayForDifferentAttempts(int $attempts, int $expectedDelay): void
     {
         $worker = new Worker(
             queue: $this->mockQueue,
@@ -564,35 +577,17 @@ class WorkerTest extends TestCase
             delayedCheckInterval: 30
         );
 
-        $testCases = [
-            ['attempts' => 0, 'expectedDelay' => 1],
-            ['attempts' => 1, 'expectedDelay' => 2],
-            ['attempts' => 2, 'expectedDelay' => 4],
-            ['attempts' => 3, 'expectedDelay' => 8],
-            ['attempts' => 4, 'expectedDelay' => 16],
-            ['attempts' => 5, 'expectedDelay' => 32],
-            ['attempts' => 6, 'expectedDelay' => 60], // capped
-        ];
+        $mockJob = $this->createMock(JobInterface::class);
+        $mockJob->method('getId')->willReturn('test-job');
+        $mockJob->method('attempts')->willReturn($attempts);
+        $mockJob->method('handle')->willThrowException(new \Exception('Test'));
 
-        $callIndex = 0;
-
-        $this->mockQueue->expects($this->exactly(count($testCases)))
+        $this->mockQueue->expects($this->once())
             ->method('release')
-            ->willReturnCallback(function ($job, $delay) use (&$callIndex, $testCases) {
-                $expected = $testCases[$callIndex]['expectedDelay'];
-                $this->assertEquals($expected, $delay, "Delay mismatch at call $callIndex");
-                $callIndex++;
-            });
+            ->with($mockJob, $expectedDelay);
 
-        foreach ($testCases as $tc) {
-            $mockJob = $this->createMock(JobInterface::class);
-            $mockJob->method('getId')->willReturn('test-job');
-            $mockJob->method('attempts')->willReturn($tc['attempts']);
-            $mockJob->method('handle')->willThrowException(new \Exception('Test'));
-
-            $this->expectOutputRegex('/Processing/');
-            $worker->process($mockJob);
-        }
+        $this->expectOutputRegex('/Processing/');
+        $worker->process($mockJob);
     }
 
     public function testProcessHandlesJobWithNoException(): void

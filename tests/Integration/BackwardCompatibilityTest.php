@@ -4,29 +4,23 @@ declare(strict_types=1);
 
 namespace MonkeysLegion\Queue\Tests\Integration;
 
-use MonkeysLegion\Database\SQLite\Connection;
+use MonkeysLegion\Database\Connection\ConnectionManager;
+use MonkeysLegion\Queue\Tests\Fixtures\SqliteDatabase;
 use MonkeysLegion\Queue\Driver\DatabaseQueue;
 use MonkeysLegion\Queue\Job\Job;
 use MonkeysLegion\Queue\Tests\Fixtures\IntegrationTestJob;
 use PHPUnit\Framework\TestCase;
-use PDO;
 
 class BackwardCompatibilityTest extends TestCase
 {
-    private Connection $connection;
+    private ConnectionManager $connectionManager;
     private DatabaseQueue $queue;
 
     protected function setUp(): void
     {
-        $this->connection = new Connection([
-            'memory' => true,
-            'options' => [
-                PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-                PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-            ]
-        ]);
+        $this->connectionManager = SqliteDatabase::inMemory();
 
-        $this->connection->pdo()->exec("
+        $this->connectionManager->connection()->pdo()->exec("
             CREATE TABLE IF NOT EXISTS jobs (
                 id VARCHAR(64) PRIMARY KEY,
                 queue VARCHAR(64) NOT NULL DEFAULT 'default',
@@ -40,7 +34,7 @@ class BackwardCompatibilityTest extends TestCase
             );
         ");
 
-        $this->queue = new DatabaseQueue($this->connection);
+        $this->queue = new DatabaseQueue($this->connectionManager);
     }
 
     public function testHandlesOldPureJsonFormat(): void
@@ -58,7 +52,7 @@ class BackwardCompatibilityTest extends TestCase
         $jsonPayload = json_encode($oldJobData);
         
         // Manually insert into DB
-        $this->connection->pdo()->prepare("
+        $this->connectionManager->connection()->pdo()->prepare("
             INSERT INTO jobs (id, queue, job, payload, attempts, created_at)
             VALUES (?, ?, ?, ?, ?, ?)
         ")->execute([
@@ -103,7 +97,7 @@ class BackwardCompatibilityTest extends TestCase
 
         $jsonPayload = json_encode($semiOldJobData);
         
-        $this->connection->pdo()->prepare("
+        $this->connectionManager->connection()->pdo()->prepare("
             INSERT INTO jobs (id, queue, job, payload, attempts, created_at)
             VALUES (?, ?, ?, ?, ?, ?)
         ")->execute([
@@ -162,7 +156,7 @@ class BackwardCompatibilityTest extends TestCase
         // Note the single backslashes in the middle of the string
         $badJson = '{"id": "bad-json-job", "job": "MonkeysLegion\Notifications\Jobs\SendNotificationJob", "payload": {"data": "fixed"}}';
         
-        $this->connection->pdo()->prepare("INSERT INTO jobs (id, job, payload, created_at) VALUES (?, ?, ?, ?)")
+        $this->connectionManager->connection()->pdo()->prepare("INSERT INTO jobs (id, job, payload, created_at) VALUES (?, ?, ?, ?)")
             ->execute([$id, 'IntegrationTestJob', $badJson, microtime(true)]);
 
         $job = $this->queue->pop();

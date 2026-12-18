@@ -6,28 +6,21 @@ namespace MonkeysLegion\Queue\Tests\Integration\Batch;
 
 use MonkeysLegion\Queue\Batch\Batch;
 use MonkeysLegion\Queue\Batch\BatchRepository;
-use MonkeysLegion\Database\Contracts\ConnectionInterface;
-use MonkeysLegion\Database\SQLite\Connection;
+use MonkeysLegion\Database\Connection\ConnectionManager;
+use MonkeysLegion\Queue\Tests\Fixtures\SqliteDatabase;
 use PHPUnit\Framework\TestCase;
-use PDO;
 
 class BatchRepositoryTest extends TestCase
 {
-    private ConnectionInterface $connection;
+    private ConnectionManager $connectionManager;
     private BatchRepository $repository;
     private string $table = 'job_batches';
 
     protected function setUp(): void
     {
-        $this->connection = new Connection([
-            'memory' => true,
-            'options' => [
-                PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-                PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-            ]
-        ]);
+        $this->connectionManager = SqliteDatabase::inMemory();
 
-        $this->connection->pdo()->exec("
+        $this->connectionManager->connection()->pdo()->exec("
             CREATE TABLE IF NOT EXISTS job_batches (
                 id VARCHAR(64) PRIMARY KEY,
                 name VARCHAR(255) NULL,
@@ -42,12 +35,14 @@ class BatchRepositoryTest extends TestCase
             );
         ");
 
-        $this->repository = new BatchRepository($this->connection, $this->table);
+        $this->repository = new BatchRepository($this->connectionManager, $this->table);
     }
 
     protected function tearDown(): void
     {
-        $this->connection->disconnect();
+        if (isset($this->connectionManager)) {
+            $this->connectionManager->disconnectAll();
+        }
     }
 
     public function testStoreAndFindBatch(): void
