@@ -8,7 +8,7 @@ use MonkeysLegion\Queue\Driver\DatabaseQueue;
 use MonkeysLegion\Queue\Driver\RedisQueue;
 use MonkeysLegion\Queue\Contracts\JobInterface;
 use MonkeysLegion\Queue\Worker\Worker;
-use MonkeysLegion\Database\SQLite\Connection as SQLiteConnection;
+use MonkeysLegion\Queue\Tests\Fixtures\SqliteDatabase;
 use PHPUnit\Framework\TestCase;
 use PHPUnit\Framework\Attributes\DataProvider;
 use MonkeysLegion\Queue\Tests\Fixtures\SuccessfulTestJob;
@@ -16,116 +16,101 @@ use MonkeysLegion\Queue\Tests\Fixtures\FailingTestJob;
 use Redis;
 use RedisException;
 
-// Classes moved to Fixtures
-
 class WorkflowTest extends TestCase
 {
-    private static ?Redis $redis = null;
-    private static bool $redisAvailable = false;
+    private const string REDIS_PREFIX = 'workflow_test:';
 
-    public static function setUpBeforeClass(): void
+    private ?Redis $redis = null;
+
+    protected function tearDown(): void
     {
-        if (extension_loaded('redis')) {
+        if ($this->redis !== null) {
             try {
-                static::$redis = new Redis();
-                static::$redis->connect('127.0.0.1', 6379);
-                static::$redis->select(15);
-                static::$redisAvailable = true;
-            } catch (\RedisException) {
-                static::$redisAvailable = false;
+                $this->cleanupRedis($this->redis);
+            } finally {
+                $this->redis->close();
             }
         }
     }
 
-    public static function tearDownAfterClass(): void
+    public static function driverProvider(): iterable
     {
-        if (static::$redisAvailable && static::$redis) {
-            $keys = static::$redis->keys('workflow_test*');
-            if (!empty($keys)) {
-                static::$redis->del($keys);
-            }
-            static::$redis->close();
-        }
+        yield 'database' => ['database'];
+        yield 'redis' => ['redis'];
     }
 
-    public static function driverProvider(): array
+    private function databaseQueue(): DatabaseQueue
     {
-        $drivers = [];
+        $manager = SqliteDatabase::inMemory();
+        $pdo = $manager->connection()->pdo();
 
-        // Database driver
+        $pdo->exec("
+            CREATE TABLE jobs (
+                id VARCHAR(64) PRIMARY KEY,
+                queue VARCHAR(64) NOT NULL DEFAULT 'default',
+                job VARCHAR(255) NOT NULL,
+                payload TEXT NOT NULL,
+                attempts INT NOT NULL DEFAULT 0,
+                created_at DOUBLE NOT NULL,
+                available_at DOUBLE NULL,
+                reserved_at DOUBLE NULL,
+                failed_at DOUBLE NULL
+            );
+        ");
+
+        $pdo->exec("
+            CREATE TABLE failed_jobs (
+                id VARCHAR(64) PRIMARY KEY,
+                job VARCHAR(255) NOT NULL,
+                payload TEXT NOT NULL,
+                original_queue VARCHAR(64) NOT NULL DEFAULT 'default',
+                attempts INT NOT NULL DEFAULT 0,
+                exception TEXT NULL,
+                failed_at DOUBLE NOT NULL,
+                created_at DOUBLE NULL
+            );
+        ");
+
+        return new DatabaseQueue($manager);
+    }
+
+    private function redisQueue(): RedisQueue
+    {
+        if (!extension_loaded('redis')) {
+            self::markTestSkipped('Redis extension not loaded');
+        }
+
+        $redis = new Redis();
         try {
-            $conn = new SQLiteConnection([
-                'memory' => true,
-                'options' => [
-                    \PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION,
-                    \PDO::ATTR_DEFAULT_FETCH_MODE => \PDO::FETCH_ASSOC,
-                ]
-            ]);
-
-            $conn->pdo()->exec("
-                CREATE TABLE jobs (
-                    id VARCHAR(64) PRIMARY KEY,
-                    queue VARCHAR(64) NOT NULL DEFAULT 'default',
-                    job VARCHAR(255) NOT NULL,
-                    payload TEXT NOT NULL,
-                    attempts INT NOT NULL DEFAULT 0,
-                    created_at DOUBLE NOT NULL,
-                    available_at DOUBLE NULL,
-                    reserved_at DOUBLE NULL,
-                    failed_at DOUBLE NULL
-                );
-            ");
-
-            $conn->pdo()->exec("
-                CREATE TABLE failed_jobs (
-                    id VARCHAR(64) PRIMARY KEY,
-                    job VARCHAR(255) NOT NULL,
-                    payload TEXT NOT NULL,
-                    attempts INT NOT NULL DEFAULT 0,
-                    exception TEXT NULL,
-                    failed_at DOUBLE NOT NULL,
-                    created_at DOUBLE NULL
-                );
-            ");
-
-            $drivers['database'] = [new DatabaseQueue($conn, [
-                'table' => 'jobs',
-                'failed_table' => 'failed_jobs',
-            ])];
-        } catch (\Throwable $e) {
-        }
-
-        // Redis driver (if available)
-        if (extension_loaded('redis')) {
-            try {
-                $redis = new Redis();
-                $redis->connect('127.0.0.1', 6379);
-                $redis->select(15);
-
-                $keys = $redis->keys('workflow_test*');
-                if (!empty($keys)) {
-                    $redis->del($keys);
-                }
-
-                $drivers['redis'] = [new RedisQueue($redis, [
-                    'queue_prefix' => 'workflow_test:',
-                    'default_queue' => 'default',
-                    'failed_queue' => 'failed',
-                ])];
-            } catch (\RedisException $e) {
-                // Redis not available, skip
+            if (!$redis->connect('127.0.0.1', 6379) || !$redis->select(15)) {
+                self::markTestSkipped('Redis test database not available');
             }
+        } catch (RedisException $e) {
+            self::markTestSkipped('Redis server not available: ' . $e->getMessage());
         }
 
-        return $drivers;
+        $this->redis = $redis;
+        $this->cleanupRedis($redis);
+
+        return new RedisQueue($redis, ['queue_prefix' => self::REDIS_PREFIX]);
     }
 
-    /**
-     * @dataProvider driverProvider
-     */
-    #[DataProvider('driverProvider')]
-    public function testWorkflowSuccessAndFailure(DatabaseQueue|RedisQueue $queue): void
+    private function cleanupRedis(Redis $redis): void
     {
+        $keys = $redis->keys(self::REDIS_PREFIX . '*');
+        if (!empty($keys)) {
+            $redis->del($keys);
+        }
+    }
+
+    #[DataProvider('driverProvider')]
+    public function testWorkflowSuccessAndFailure(string $driver): void
+    {
+        $queue = match ($driver) {
+            'database' => $this->databaseQueue(),
+            'redis' => $this->redisQueue(),
+        };
+
         // Test successful job
         SuccessfulTestJob::$handled = false;
 

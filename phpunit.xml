@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-         xsi:noNamespaceSchemaLocation="https://schema.phpunit.de/11.2/phpunit.xsd"
+         xsi:noNamespaceSchemaLocation="https://schema.phpunit.de/12.5/phpunit.xsd"
          bootstrap="tests/bootstrap.php"
          colors="true"
          beStrictAboutOutputDuringTests="true"
          failOnRisky="true"
-         failOnWarning="false">
+         failOnWarning="true">
     <testsuites>
         <testsuite name="Unit">
             <directory>tests/Unit</directory>
@@ -23,10 +23,10 @@
             <directory>src/Helpers</directory>
         </exclude>
     </source>
-  <logging>
-    <junit outputFile="tests/results/junit.xml"/>
-    <teamcity outputFile="tests/results/teamcity.txt"/>
-    <testdoxHtml outputFile="tests/results/testdox.html"/>
-    <testdoxText outputFile="tests/results/testdox.txt"/>
-  </logging>
+    <logging>
+        <junit outputFile="tests/results/junit.xml"/>
+        <teamcity outputFile="tests/results/teamcity.txt"/>
+        <testdoxHtml outputFile="tests/results/testdox.html"/>
+        <testdoxText outputFile="tests/results/testdox.txt"/>
+    </logging>
 </phpunit>
