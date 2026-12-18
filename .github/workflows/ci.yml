@@ -24,3 +24,57 @@ jobs:
           coverage: none
       - run: composer install --no-interaction --prefer-dist --no-progress
       - run: vendor/bin/phpunit --fail-on-skipped
+
+  outbox-durability:
+    name: Outbox durability (PostgreSQL / Redis AOF)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: pdo_pgsql, redis
+          coverage: none
+      - run: composer install --no-interaction --prefer-dist --no-progress
+      - name: Run the live outbox test against disposable services
+        shell: bash
+        run: |
+          pg= redis=
+          cleanup() {
+            status=$?
+            if (( status != 0 )); then
+              if [[ -n "$pg" ]]; then docker logs "$pg" || true; fi
+              if [[ -n "$redis" ]]; then docker logs "$redis" || true; fi
+            fi
+            if [[ -n "$redis" ]]; then docker rm -fv "$redis" || true; fi
+            if [[ -n "$pg" ]]; then docker rm -fv "$pg" || true; fi
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+
+          # Bind both ports to loopback; trust auth is for this throwaway database only.
+          pg=$(docker run -d -p 127.0.0.1::5432 -e POSTGRES_HOST_AUTH_METHOD=trust postgres:16-alpine)
+          # WAITAOF requires Redis 7.2+ and an enabled AOF.
+          redis=$(docker run -d -p 127.0.0.1::6379 redis:7.4-alpine \
+            redis-server --appendonly yes --appendfsync everysec)
+
+          for ((i = 0; i < 60; i++)); do
+            if docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres >/dev/null &&
+               [[ $(docker exec "$redis" redis-cli ping) == PONG ]]; then
+              break
+            fi
+            sleep 1
+          done
+          if (( i == 60 )); then
+            echo 'PostgreSQL or Redis did not become ready' >&2
+            exit 1
+          fi
+
+          pg_port=$(docker port "$pg" 5432/tcp)
+          redis_port=$(docker port "$redis" 6379/tcp)
+          export QUEUE_OUTBOX_PG_DSN="pgsql:host=127.0.0.1;port=${pg_port##*:};dbname=postgres;user=postgres"
+          export QUEUE_OUTBOX_REDIS_HOST=127.0.0.1
+          export QUEUE_OUTBOX_REDIS_PORT="${redis_port##*:}"
+          vendor/bin/phpunit --fail-on-skipped --fail-on-empty-test-suite tests/Live/Outbox/PostgresRedisOutboxTest.php

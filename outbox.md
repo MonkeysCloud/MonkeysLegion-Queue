@@ -80,3 +80,62 @@ The unique `(consumer, message_id)` receipt and the effect commit together. A re
 The helper owns the transaction and rejects ambient transactions. The callback must use **only the provided PDO for transactional writes**, must not commit, roll back, alter transaction settings, or swallow a database failure. This protects committed effects in that database only. It cannot make emails, network calls, another database, or other external effects atomic: use an external provider's idempotency key or record another outbox message in the same transaction instead.
 
 Retain published rows for as long as producers can retry the same ID, and consumer receipts for as long as deliveries can be replayed. There is no automatic cleanup. Deleting either record ends its deduplication window; never delete pending or leased rows as part of retention cleanup.
+
+## Verify the published release locally
+
+Run the block below with Bash from a checkout containing `tests/Live/Outbox/PostgresRedisOutboxTest.php`. It requires PHP 8.4+ with `pdo_pgsql`, `redis` (phpredis), PHPUnit's PHP extensions, Composer, and a **local** Docker engine. Use only disposable services: PostgreSQL trust authentication is enabled here solely for the new container, and both ports are randomly assigned and bound to loopback. No application connections or credentials are needed. The block removes the two containers and their volumes on exit.
+
+```bash
+(
+    set -euo pipefail
+    checkout="$PWD"
+    release=$(mktemp -d)
+    pg= redis=
+    cleanup() {
+        if [ -n "$redis" ]; then docker rm -fv "$redis" >/dev/null; fi
+        if [ -n "$pg" ]; then docker rm -fv "$pg" >/dev/null; fi
+        rm -rf "$release"
+    }
+    trap cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+
+    # Install Queue from public Composer dist, not the checkout or a path override.
+    cd "$release"
+    printf '%s\n' '{"require":{"monkeyscloud/monkeyslegion-queue":"2.1.0"},"require-dev":{"phpunit/phpunit":"^12.2"}}' > composer.json
+    env -u COMPOSER_AUTH COMPOSER_HOME="$release/.composer" GIT_TERMINAL_PROMPT=0 \
+        composer update --prefer-dist --no-interaction --no-progress
+    composer show monkeyscloud/monkeyslegion-queue
+
+    pg=$(docker run -d -p 127.0.0.1::5432 -e POSTGRES_HOST_AUTH_METHOD=trust postgres:16-alpine)
+    redis=$(docker run -d -p 127.0.0.1::6379 redis:7.4-alpine \
+        redis-server --appendonly yes --appendfsync everysec)
+    for ((i = 0; i < 60; i++)); do
+        if docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres >/dev/null &&
+           [ "$(docker exec "$redis" redis-cli ping)" = PONG ]; then
+            break
+        fi
+        sleep 1
+    done
+    if [ "$i" = 60 ]; then
+        docker logs "$pg"
+        docker logs "$redis"
+        exit 1
+    fi
+    pg_port=$(docker port "$pg" 5432/tcp)
+    redis_port=$(docker port "$redis" 6379/tcp)
+    docker exec "$pg" psql -U postgres -Atc 'SHOW server_version'
+    docker exec "$redis" redis-server --version
+
+    QUEUE_OUTBOX_PG_DSN="pgsql:host=127.0.0.1;port=${pg_port##*:};dbname=postgres;user=postgres" \
+    QUEUE_OUTBOX_REDIS_HOST=127.0.0.1 QUEUE_OUTBOX_REDIS_PORT="${redis_port##*:}" \
+        php vendor/bin/phpunit --no-configuration --bootstrap "$release/vendor/autoload.php" \
+            "$checkout/tests/Live/Outbox/PostgresRedisOutboxTest.php"
+)
+```
+
+Only the test code and job fixture come from the checkout; the PHP implementation and `migration/outbox.sql` come from the installed package. To test unreleased checkout code instead, install that checkout's development dependencies and use its own `vendor/bin/phpunit` and `vendor/autoload.php` with the same test file and endpoint variables. The live test is separate from the default PHPUnit suites so they don't need these services.
+
+The test observes PostgreSQL from separate connections, verifies that uncommitted and rolled-back messages never reach Redis, and simulates losing the first publish confirmation *after* a real Redis enqueue and fsync. The row remains unpublished until its lease expires. The retry enqueues another delivery and acknowledges the outbox only after confirmation. Both deliveries have the same logical ID but different transport IDs, and the consumer commits one receipt and one effect before acknowledging both jobs.
+
+The test's dispatcher adds `WAITAOF 1 0 3000` on the same connection as the Redis push and requires `[1, 0]`, confirming local AOF persistence on Redis 7.2+. It is a test adapter, not built into Queue; the result demonstrates local fsync, not replication, failover, crash recovery, or worker supervision. Production still needs its own durable dispatcher, migrations, supervised relay and workers, monitoring, and retention policy. A successful test is not a deployment rehearsal.
