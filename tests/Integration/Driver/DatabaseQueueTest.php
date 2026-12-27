@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace MonkeysLegion\Queue\Tests\Integration\Driver;
 
 use Exception;
+use MonkeysLegion\Files\Driver\MemoryDriver;
+use MonkeysLegion\Queue\ClaimCheck\FilesClaimCheck;
 use MonkeysLegion\Queue\Driver\DatabaseQueue;
 use MonkeysLegion\Queue\Contracts\JobInterface;
 use MonkeysLegion\Database\Connection\ConnectionManager;
@@ -87,6 +89,29 @@ class DatabaseQueueTest extends TestCase
         $this->assertInstanceOf(JobInterface::class, $job);
         $this->assertEquals('TestJob', $job->getData()['job']);
         $this->assertEquals(['foo' => 'bar'], $job->getData()['payload']);
+    }
+
+    public function testClaimCheckSurvivesQueueRetryWithoutEmbeddingThePayload(): void
+    {
+        $storage = new MemoryDriver();
+        $producer = new FilesClaimCheck($storage);
+        $consumer = new FilesClaimCheck($storage);
+        $payload = str_repeat("bulk\x00\xff", 100_000);
+        $reference = $producer->store($payload);
+        $this->queue->push(['job' => 'ImportReportJob', 'payload' => [$reference]]);
+
+        $job = $this->queue->pop();
+        self::assertInstanceOf(JobInterface::class, $job);
+        self::assertSame([$reference], $job->getData()['payload']);
+        self::assertSame($payload, $consumer->read($job->getData()['payload'][0]));
+        $this->queue->release($job);
+
+        $retry = $this->queue->pop();
+        self::assertInstanceOf(JobInterface::class, $retry);
+        self::assertSame($payload, $consumer->read($retry->getData()['payload'][0]));
+        $this->queue->ack($retry);
+        self::assertSame(0, $this->queue->count());
+        $consumer->delete($reference);
     }
 
     public function testAckRemovesJobFromQueue(): void
