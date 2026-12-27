@@ -415,6 +415,28 @@ $queue->bulk([
 ], 'emails');
 ```
 
+### Large payloads with a claim check
+
+Install `monkeyscloud/monkeyslegion-files:^2.1.1` and configure a **private, shared** Files storage driver for both producers and workers. For example, use a non-public mounted directory or a private bucket with least-privilege access. An in-memory driver is only useful for tests in a single process.
+
+```php
+use MonkeysLegion\Queue\ClaimCheck\FilesClaimCheck;
+
+$claims = new FilesClaimCheck($privateStorage); // default limit: 16 MiB
+$reference = $claims->store($reportBytes);
+$queue->push([
+    'job' => App\Jobs\ImportReportJob::class,
+    'payload' => [$reference],
+], 'imports');
+
+// In the job, inject a FilesClaimCheck with the same storage and size limit.
+$reportBytes = $claims->read($reference);
+```
+
+The queue carries only a small, opaque reference as the job argument. `read()` rejects malformed references, missing or oversized objects and content that does not match the checksum. The checksum detects corruption, not authenticity, and can disclose whether two payloads match or confirm a guessed payload. Keep references inside your trusted queue/backend; do not log them, accept them from users, or treat them as authorization. The helper neither encrypts nor deserializes payloads. Verify the backend is private independently of its per-object visibility option; apply encryption where needed. The read limit bounds the helper's read, but some Files drivers may buffer data internally.
+
+Reads do not delete objects: retries and delayed or replayed jobs may need them. Remove objects with `delete()` only once they are no longer reachable by any delivery, or apply backend retention beyond the maximum delay, retry and replay window. Storing the object and pushing the job are not atomic. If enqueue fails ambiguously, keep the object until it can be safely reconciled; include orphaned objects in your retention plan.
+
 ### Monitoring
 
 ```php
