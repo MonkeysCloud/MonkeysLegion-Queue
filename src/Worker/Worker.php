@@ -182,6 +182,10 @@ class Worker implements WorkerInterface
                 // Track batch failure (job will not retry)
                 $this->trackBatchCompletion($job, false);
             }
+        } finally {
+            // The limit is for the job only. Thread-safe PHP counts waiting time too, so it
+            // would stop an idle worker.
+            set_time_limit(0);
         }
     }
 

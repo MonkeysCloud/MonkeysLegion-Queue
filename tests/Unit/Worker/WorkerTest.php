@@ -76,6 +76,30 @@ class WorkerTest extends TestCase
         $this->expectOutputRegex('/Processing/');
     }
 
+    #[DataProvider('jobResults')]
+    public function testTheTimeLimitEndsWithTheJob(?\Throwable $error): void
+    {
+        $job = $this->createMock(JobInterface::class);
+        $job->method('getData')->willReturn(['job' => 'TestJob', 'queue' => 'default']);
+        $job->method('getId')->willReturn('job_12345678');
+        if ($error !== null) {
+            $job->method('handle')->willThrowException($error);
+        }
+        $GLOBALS['queue_test_time_limits'] = [];
+
+        ob_start();
+        $this->worker->process($job);
+        ob_end_clean();
+
+        $this->assertSame([60, 0], $GLOBALS['queue_test_time_limits']);
+    }
+
+    /** @return array<string, array{?\Throwable}> */
+    public static function jobResults(): array
+    {
+        return ['completed' => [null], 'failed' => [new \RuntimeException('No')]];
+    }
+
     public function testProcessRetriesJobOnFailureWithinMaxTries(): void
     {
         $mockJob = $this->createMock(JobInterface::class);
