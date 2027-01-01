@@ -9,5 +9,6 @@ namespace MonkeysLegion\Queue\Worker;
  */
 function set_time_limit(int $seconds): bool
 {
+    $GLOBALS['queue_test_time_limits'][] = $seconds;
     return true;
 }
