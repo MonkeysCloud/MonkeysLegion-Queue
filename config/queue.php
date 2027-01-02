@@ -2,7 +2,7 @@
 
 return [
     'queue' => [
-        // The default store to use (redis, database, null)
+        // The default store to use (redis, database, sqs, null)
         'default' => $_ENV['QUEUE_DEFAULT'] ?? 'redis',
 
         // Core queue behavior
@@ -32,6 +32,17 @@ return [
             'database' => [
                 'table' => $_ENV['QUEUE_DATABASE_TABLE'] ?? 'jobs',
                 'failed_table' => $_ENV['QUEUE_DATABASE_FAILED_TABLE'] ?? 'failed_jobs',
+            ],
+
+            // Needs aws/aws-sdk-php. Leave the keys empty to use the role of the server.
+            'sqs' => [
+                'region'     => $_ENV['AWS_DEFAULT_REGION'] ?? 'us-east-1',
+                'key'        => $_ENV['AWS_ACCESS_KEY_ID'] ?? null,
+                'secret'     => $_ENV['AWS_SECRET_ACCESS_KEY'] ?? null,
+                'token'      => $_ENV['AWS_SESSION_TOKEN'] ?? null,
+                'endpoint'   => $_ENV['QUEUE_SQS_ENDPOINT'] ?? null,
+                'url_prefix' => $_ENV['QUEUE_SQS_URL_PREFIX'] ?? null,
+                'wait_time'  => $_ENV['QUEUE_SQS_WAIT_TIME'] ?? 1,
             ],
         ],
     ]
