@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace MonkeysLegion\Queue\Factory;
 
+use Aws\Sqs\SqsClient;
 use MonkeysLegion\Database\Contracts\ConnectionManagerInterface;
 use MonkeysLegion\Queue\Contracts\QueueInterface;
 use MonkeysLegion\Queue\Driver\DatabaseQueue;
 use MonkeysLegion\Queue\Driver\RedisQueue;
 use MonkeysLegion\Queue\Driver\NullQueue;
+use MonkeysLegion\Queue\Driver\SqsQueue;
 use Redis;
 
 /**
@@ -40,7 +42,7 @@ class QueueFactory
     /**
      * Create a queue instance for a specific driver
      *
-     * @param string $driver Driver name (redis, database, null)
+     * @param string $driver Driver name (redis, database, sqs, null)
      * @throws \InvalidArgumentException If driver is not supported
      */
     public function driver(string $driver): QueueInterface
@@ -49,6 +51,7 @@ class QueueFactory
             'redis' => $this->createRedisQueue(),
             'null' => $this->createNullQueue(),
             'database' => $this->createDatabaseQueue(),
+            'sqs' => $this->createSqsQueue(),
             default => throw new \InvalidArgumentException("Queue driver '{$driver}' is not supported"),
         };
     }
@@ -129,6 +132,49 @@ class QueueFactory
         $config['failed_table'] = $storeConfig['failed_table'] ?? 'failed_jobs';
 
         return new DatabaseQueue($this->dbConnectionManager, $config);
+    }
+
+    /**
+     * Create an Amazon SQS queue instance
+     */
+    private function createSqsQueue(): SqsQueue
+    {
+        if (!class_exists(SqsClient::class)) {
+            throw new \RuntimeException('The sqs driver needs the AWS SDK: composer require aws/aws-sdk-php');
+        }
+
+        $storeConfig = $this->stores['sqs'] ?? [];
+        $option = static function (string $key) use ($storeConfig): ?string {
+            $value = $storeConfig[$key] ?? null;
+            $value = is_scalar($value) ? trim((string) $value) : '';
+
+            // An unset variable in an .mlc file can arrive as the word "null".
+            return $value === '' || strtolower($value) === 'null' ? null : $value;
+        };
+
+        $client = [
+            'version' => 'latest',
+            'region' => $option('region') ?? 'us-east-1',
+        ];
+        if ($option('endpoint') !== null) {
+            $client['endpoint'] = $option('endpoint');
+        }
+
+        // Without keys, the SDK finds them itself: environment, profile or the role of the server.
+        $key = $option('key');
+        $secret = $option('secret');
+        if (($key === null) !== ($secret === null)) {
+            throw new \RuntimeException('The sqs driver needs both "key" and "secret", or neither.');
+        }
+        if ($key !== null && $secret !== null) {
+            $client['credentials'] = ['key' => $key, 'secret' => $secret, 'token' => $option('token')];
+        }
+
+        return new SqsQueue(new SqsClient($client), [
+            ...$this->settings,
+            'url_prefix' => $option('url_prefix') ?? '',
+            'wait_time' => $option('wait_time') ?? 1,
+        ]);
     }
 
     /**

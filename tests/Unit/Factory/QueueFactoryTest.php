@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace MonkeysLegion\Queue\Tests\Unit\Factory;
 
+use MonkeysLegion\Queue\Driver\SqsQueue;
 use MonkeysLegion\Queue\Factory\QueueFactory;
 use MonkeysLegion\Queue\Driver\RedisQueue;
 use MonkeysLegion\Queue\Driver\NullQueue;
@@ -208,5 +209,19 @@ class QueueFactoryTest extends TestCase
         $queues = $queue->getQueues();
         $this->assertContains('default', $queues);
         $this->assertContains('failed', $queues);
+    }
+
+    public function testCreateSqsQueue(): void
+    {
+        $factory = new QueueFactory(['stores' => ['sqs' => ['region' => 'eu-west-1', 'key' => 'null', 'secret' => '']]]);
+        $this->assertInstanceOf(SqsQueue::class, $factory->driver('sqs'));
+    }
+
+    public function testSqsNeedsBothKeys(): void
+    {
+        $factory = new QueueFactory(['stores' => ['sqs' => ['key' => 'only-this']]]);
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('both "key" and "secret"');
+        $factory->driver('sqs');
     }
 }

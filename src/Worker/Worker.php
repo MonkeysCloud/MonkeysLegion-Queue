@@ -177,8 +177,9 @@ class Worker implements WorkerInterface
             if ($willRetry) {
                 $this->retry($job, $e);
             } else {
-                $this->queue->ack($job);
+                // Store the failure first: if that does not work, the job must stay on the queue.
                 $job->fail($e);
+                $this->queue->ack($job);
                 // Track batch failure (job will not retry)
                 $this->trackBatchCompletion($job, false);
             }

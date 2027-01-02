@@ -1,5 +1,5 @@
 queue {
-    # The default store to use (redis, database, null)
+    # The default store to use (redis, database, sqs, null)
     default = ${QUEUE_DEFAULT:-null}
 
     # Core queue behavior
@@ -29,6 +29,17 @@ queue {
         database {
             table = ${QUEUE_DATABASE_TABLE:-jobs}
             failed_table = ${QUEUE_DATABASE_FAILED_TABLE:-failed_jobs}
+        }
+
+        # Needs aws/aws-sdk-php. Leave the keys empty to use the role of the server.
+        sqs {
+            region     = ${AWS_DEFAULT_REGION:-us-east-1}
+            key        = ${AWS_ACCESS_KEY_ID:-null}
+            secret     = ${AWS_SECRET_ACCESS_KEY:-null}
+            token      = ${AWS_SESSION_TOKEN:-null}
+            endpoint   = ${QUEUE_SQS_ENDPOINT:-null}
+            url_prefix = ${QUEUE_SQS_URL_PREFIX:-null}
+            wait_time  = ${QUEUE_SQS_WAIT_TIME:-1}
         }
     }
 }

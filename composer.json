@@ -9,6 +9,7 @@
     "workers",
     "redis",
     "database",
+    "sqs",
     "batching",
     "chaining",
     "rate-limiting",
@@ -26,6 +27,7 @@
     }
   },
   "require-dev": {
+    "aws/aws-sdk-php": "^3.300",
     "monkeyscloud/monkeyslegion-files": "^2.1.1",
     "phpstan/phpstan": "^2.1",
     "phpunit/phpunit": "^12.2",
@@ -68,6 +70,7 @@
     "monkeyscloud/monkeyslegion-database": "^2.0"
   },
   "suggest": {
+    "aws/aws-sdk-php": "Required for the sqs driver (^3.300)",
     "monkeyscloud/monkeyslegion-files": "Required for the optional Files-backed queue claim check (^2.1.1)"
   },
   "extra": {

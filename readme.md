@@ -24,7 +24,7 @@ A production-grade, driver-agnostic queue system for PHP 8.4+ with automatic ret
 
 ## Features
 
-✨ **Multiple Queue Drivers** — Redis (production), Database (production), Null (testing)
+✨ **Multiple Queue Drivers** — Redis, Database and [Amazon SQS](#amazon-sqs) for production, Null for testing
 
 🔄 **Automatic Retries** — Exponential backoff, configurable max attempts, failed job tracking
 
@@ -60,7 +60,7 @@ composer require monkeyscloud/monkeyslegion-queue
 
 ```mlc
 queue {
-    # The default store to use (redis, database, null)
+    # The default store to use (redis, database, sqs, null)
     default = ${QUEUE_DEFAULT:-null}
 
     # Core queue behavior
@@ -91,6 +91,17 @@ queue {
             table        = ${QUEUE_DATABASE_TABLE:-jobs}
             failed_table = ${QUEUE_DATABASE_FAILED_TABLE:-failed_jobs}
         }
+
+        # Needs aws/aws-sdk-php. Leave the keys empty to use the role of the server.
+        sqs {
+            region     = ${AWS_DEFAULT_REGION:-us-east-1}
+            key        = ${AWS_ACCESS_KEY_ID:-null}
+            secret     = ${AWS_SECRET_ACCESS_KEY:-null}
+            token      = ${AWS_SESSION_TOKEN:-null}
+            endpoint   = ${QUEUE_SQS_ENDPOINT:-null}
+            url_prefix = ${QUEUE_SQS_URL_PREFIX:-null}
+            wait_time  = ${QUEUE_SQS_WAIT_TIME:-1}
+        }
     }
 }
 ```
@@ -115,6 +126,14 @@ REDIS_TIMEOUT=2.0
 # Database driver
 QUEUE_DATABASE_TABLE=jobs
 QUEUE_DATABASE_FAILED_TABLE=failed_jobs
+
+# Amazon SQS driver. Leave the keys out to use the role of the server.
+AWS_DEFAULT_REGION=us-east-1
+AWS_ACCESS_KEY_ID=
+AWS_SECRET_ACCESS_KEY=
+AWS_SESSION_TOKEN=
+QUEUE_SQS_URL_PREFIX=
+QUEUE_SQS_WAIT_TIME=1
 ```
 
 ---
@@ -137,6 +156,8 @@ $queue   = $factory->make();          // default driver from config
 $factory = new QueueFactory($config, $dbConnection);
 $queue   = $factory->driver('database');
 ```
+
+Amazon SQS needs no connection either, but it needs the AWS SDK. See [Amazon SQS](#amazon-sqs).
 
 ### 2 — Define a Job
 
@@ -476,6 +497,51 @@ $queue->clearFailed();
 
 ---
 
+## Amazon SQS
+
+```bash
+composer require aws/aws-sdk-php
+```
+
+Set `QUEUE_DEFAULT=sqs` and create one SQS queue for each queue you use, plus one for failed jobs. The names start with the queue prefix and a hyphen:
+
+| Queue | SQS queue |
+|---|---|
+| `default` | `ml_queue-default` |
+| `emails` | `ml_queue-emails` |
+| `failed` | `ml_queue-failed` |
+
+The driver does not create queues. Names can have letters, digits, `-` and `_`, up to 80 characters with the prefix.
+
+| Option | Default | Description |
+|---|---|---|
+| `region` | `us-east-1` | AWS region |
+| `key`, `secret`, `token` | none | Leave them out to let the AWS SDK find the credentials, for example the role of the server |
+| `url_prefix` | none | `https://sqs.<region>.amazonaws.com/<account>`. Saves one request per queue and the `GetQueueUrl` permission |
+| `wait_time` | `1` | Seconds to wait for a job, 0 to 20. A higher value makes fewer requests, but delays the next queue of a worker with several queues |
+| `endpoint` | none | Another server with the same protocol, for development |
+
+Set `visibility_timeout` higher than the `--timeout` of your worker. Otherwise SQS gives a job that is still running to another worker.
+
+What is different from the other drivers:
+
+- **Attempts** are counted by SQS, also when a worker stops in the middle of a job.
+- **Delays** over 15 minutes work: the worker sends the job back to the queue until its time has come. Keep a worker running for that queue.
+- **Waiting jobs** can be counted, but not listed, searched or moved. `listQueue()` and `peek()` are empty, `findJob()` and `deleteJob()` only see failed jobs, and `moveJobToQueue()` throws. Failed jobs can be listed, retried and removed.
+- **Counts** are approximate.
+- **`clear()`** is limited by SQS to once a minute per queue.
+- **`bulk()`** sends ten jobs at a time. When some are refused, the exception names them; the others are queued.
+- **Size:** use a [claim check](#large-payloads-with-a-claim-check) for payloads that are too large for SQS.
+- **A job can arrive twice.** Make jobs safe to repeat.
+
+If the queue has an SQS dead-letter queue, set its `maxReceiveCount` higher than `--tries`. Otherwise SQS moves a job away before the worker has stored it as failed.
+
+**FIFO queues:** use a name that ends in `.fifo`. Jobs run in order within a group. Add `'message_group' => '...'` to the data in `push()` to choose the group. FIFO queues cannot delay a single job.
+
+**Permissions:** `SendMessage`, `ReceiveMessage`, `DeleteMessage`, `ChangeMessageVisibility`, `GetQueueAttributes` and `GetQueueUrl`. `ListQueues` shows all queues in the dashboard, and `PurgeQueue` is for clearing them. Jobs contain serialized PHP objects, so give `SendMessage` only to your own application.
+
+---
+
 ## Null Queue (Testing)
 
 ```php
@@ -546,6 +612,7 @@ src/
 ├── Driver/
 │   ├── DatabaseQueue.php            # PDO / ConnectionInterface driver
 │   ├── RedisQueue.php               # ext-redis driver
+│   ├── SqsQueue.php                 # Amazon SQS driver
 │   └── NullQueue.php                # No-op driver for tests
 ├── Events/
 │   ├── QueueEventDispatcher.php     # listen() / dispatch() / forget()
@@ -583,7 +650,7 @@ src/
          ▼
 ┌─────────────────┐
 │  Queue Driver   │
-│  (Redis / DB)   │
+│(Redis, DB, SQS) │
 └────────┬────────┘
          │
          ▼
@@ -620,6 +687,7 @@ Run `php console queue:setup` for interactive table creation, or apply the SQL f
 
 - PHP 8.4 or higher
 - Redis extension (`ext-redis`) for the Redis driver
+- `aws/aws-sdk-php` ^3.300 for the SQS driver
 - `monkeyscloud/monkeyslegion-cli` ^2.0
 - `monkeyscloud/monkeyslegion-database` ^2.0 (for the Database driver & batch storage)
 
